@@ -1,13 +1,15 @@
-"""중고 도서 가격 예측을 위한 기본 회귀 모델을 비교합니다."""
+"""중고 도서 가격 회귀 모델을 비교·튜닝하고 최종 모델을 저장합니다."""
 
 from pathlib import Path
 
+import joblib
 import pandas as pd
+from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import GroupKFold, GroupShuffleSplit
+from sklearn.model_selection import GridSearchCV, GroupKFold, GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeRegressor
@@ -15,6 +17,7 @@ from sklearn.tree import DecisionTreeRegressor
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_PATH = BASE_DIR / "data" / "processed_books.csv"
+MODEL_PATH = BASE_DIR / "model.joblib"
 RANDOM_STATE = 42
 MAX_SAMPLE_SIZE = 50_000
 TARGET_QUALITIES = ["최상", "상", "중"]
@@ -31,7 +34,7 @@ CATEGORICAL_COLUMNS = ["Category", "Quality"]
 
 
 def make_model_pipeline(model, scale_numeric=False):
-    """범주형 열을 원-핫 인코딩하고 모델과 함께 전처리를 학습합니다."""
+    """범주형 열을 원-핫 인코딩하고 전처리와 모델을 하나로 묶습니다."""
     numeric_transformer = StandardScaler() if scale_numeric else "passthrough"
     preprocessor = ColumnTransformer(
         transformers=[
@@ -46,13 +49,24 @@ def make_model_pipeline(model, scale_numeric=False):
     return Pipeline(
         steps=[
             ("preprocessor", preprocessor),
-            ("model", model),
+            ("model", clone(model)),
         ]
     )
 
 
+def calculate_metrics(actual, predicted):
+    """실제 가격과 예측 가격으로 회귀 성능 지표를 계산합니다."""
+    mse = mean_squared_error(actual, predicted)
+    return {
+        "R²": r2_score(actual, predicted),
+        "MAE": mean_absolute_error(actual, predicted),
+        "MSE": mse,
+        "RMSE": mse**0.5,
+    }
+
+
 def main():
-    """도서 상태를 필터링하고 그룹 분할 및 교차검증으로 모델을 비교합니다."""
+    """데이터를 분할하고 모델을 튜닝·평가한 뒤 최종 파이프라인을 저장합니다."""
     if not DATA_PATH.is_file():
         raise FileNotFoundError(f"전처리 데이터 파일을 찾을 수 없습니다: {DATA_PATH}")
 
@@ -92,6 +106,10 @@ def main():
     train_data = data.iloc[train_indices].copy()
     test_data = data.iloc[test_indices].copy()
 
+    overlap = set(train_data["ItemId"]) & set(test_data["ItemId"])
+    if overlap:
+        raise RuntimeError("학습 데이터와 최종 평가 데이터에 ItemId가 겹칩니다.")
+
     # 고정된 시드로 학습 부분에서만 최대 5만 행을 추출합니다.
     train_sample = train_data.sample(
         n=min(MAX_SAMPLE_SIZE, len(train_data)),
@@ -101,19 +119,17 @@ def main():
     y_sample = train_sample["Price"]
     groups_sample = train_sample["ItemId"]
 
-    overlap = set(train_data["ItemId"]) & set(test_data["ItemId"])
     print(
         f"\nGroupShuffleSplit 결과: 학습 {len(train_data):,}행, "
         f"최종 평가용 {len(test_data):,}행"
     )
     print(f"양쪽에 중복 포함된 ItemId 수: {len(overlap)}")
-    print(f"모델 비교 표본: {len(train_sample):,}행 (학습 데이터에서만 추출)")
+    print(f"모델 비교·튜닝 표본: {len(train_sample):,}행")
     print(f"재현 설정: random_state={RANDOM_STATE}, test_size=0.2")
 
-    # 동일한 5만 행과 동일한 그룹 분할을 모든 모델에 사용합니다.
+    # 같은 3겹 그룹 분할을 기본 모델 비교와 GridSearchCV에 재사용합니다.
     group_kfold = GroupKFold(n_splits=3)
     folds = list(group_kfold.split(X_sample, y_sample, groups_sample))
-
     models = [
         ("LinearRegression", LinearRegression(), True),
         ("DecisionTreeRegressor", DecisionTreeRegressor(random_state=RANDOM_STATE), False),
@@ -126,8 +142,10 @@ def main():
     ]
 
     results = []
+    model_specs = {}
     for model_name, model, scale_numeric in models:
-        print(f"\n===== {model_name} 학습 시작 =====", flush=True)
+        model_specs[model_name] = (model, scale_numeric)
+        print(f"\n===== {model_name} 교차검증 시작 =====", flush=True)
         fold_scores = []
 
         for fold_number, (fit_indices, valid_indices) in enumerate(folds, start=1):
@@ -139,16 +157,8 @@ def main():
             pipeline = make_model_pipeline(model, scale_numeric=scale_numeric)
             pipeline.fit(X_sample.iloc[fit_indices], y_sample.iloc[fit_indices])
             predictions = pipeline.predict(X_sample.iloc[valid_indices])
-            actual = y_sample.iloc[valid_indices]
-
-            mse = mean_squared_error(actual, predictions)
             fold_scores.append(
-                {
-                    "R²": r2_score(actual, predictions),
-                    "MAE": mean_absolute_error(actual, predictions),
-                    "MSE": mse,
-                    "RMSE": mse**0.5,
-                }
+                calculate_metrics(y_sample.iloc[valid_indices], predictions)
             )
             print(f"{model_name}: 교차검증 {fold_number}/3 완료", flush=True)
 
@@ -164,24 +174,115 @@ def main():
             }
         )
 
-    result_table = pd.DataFrame(results)
-    print("\n===== 3겹 교차검증 모델 비교 (폴드 평균) =====")
-    print(result_table.round(4).to_string(index=False))
-    best_r2 = result_table.loc[result_table["R²"].idxmax(), "모델"]
-    best_mae = result_table.loc[result_table["MAE"].idxmin(), "모델"]
-    print("\n모델별 특징과 성능 비교:")
-    print(f"  R²가 가장 높은 모델: {best_r2}")
-    print(f"  평균 절대 오차(MAE)가 가장 낮은 모델: {best_mae}")
-    print("  LinearRegression: 선형 관계의 기준 모델이며 수치형 변수 표준화를 적용합니다.")
-    print("  DecisionTreeRegressor: 비선형 관계를 표현하지만 단일 나무라 과적합할 수 있습니다.")
-    print("  RandomForestRegressor: 여러 나무의 예측을 평균해 안정성을 높이는 대신 학습이 무겁습니다.")
-    print("  HistGradientBoostingRegressor: 이전 오차를 보완하는 방식으로 학습하며 큰 데이터에 효율적입니다.")
-    print("  네 모델 모두 Category와 Quality에 원-핫 인코딩을 적용했습니다.")
-    print(
-        "\n최종 평가 데이터는 성능 계산이나 모델 선택에 사용하지 않았습니다. "
-        "같은 CSV 행 순서와 필터, random_state=42로 다시 실행하면 "
-        "동일한 그룹 분할과 학습 표본을 재현할 수 있습니다."
+    # 2 x 2 x 2 = 총 8개 조합만 평가해 실행 시간을 제한합니다.
+    print("\n===== HistGradientBoosting 하이퍼파라미터 튜닝 시작 =====", flush=True)
+    tuning_pipeline = make_model_pipeline(
+        HistGradientBoostingRegressor(random_state=RANDOM_STATE)
     )
+    parameter_grid = {
+        "model__max_iter": [100, 150],
+        "model__max_leaf_nodes": [15, 31],
+        "model__learning_rate": [0.05, 0.1],
+    }
+    grid_search = GridSearchCV(
+        estimator=tuning_pipeline,
+        param_grid=parameter_grid,
+        scoring={
+            "r2": "r2",
+            "mae": "neg_mean_absolute_error",
+            "mse": "neg_mean_squared_error",
+        },
+        refit="r2",
+        cv=group_kfold,
+        n_jobs=1,
+        verbose=2,
+    )
+    grid_search.fit(X_sample, y_sample, groups=groups_sample)
+
+    best_index = grid_search.best_index_
+    cv_results = grid_search.cv_results_
+    tuned_mse = -cv_results["mean_test_mse"][best_index]
+    tuned_metrics = {
+        "모델": "HistGradientBoostingRegressor (튜닝)",
+        "R²": cv_results["mean_test_r2"][best_index],
+        "MAE": -cv_results["mean_test_mae"][best_index],
+        "MSE": tuned_mse,
+        "RMSE": tuned_mse**0.5,
+    }
+    results.append(tuned_metrics)
+    model_specs[tuned_metrics["모델"]] = (
+        HistGradientBoostingRegressor(
+            random_state=RANDOM_STATE,
+            **{
+                key.split("__", 1)[1]: value
+                for key, value in grid_search.best_params_.items()
+            },
+        ),
+        False,
+    )
+
+    result_table = pd.DataFrame(results)
+    print("\n===== 튜닝 전후 교차검증 성능 =====")
+    before_tuning = result_table.loc[
+        result_table["모델"] == "HistGradientBoostingRegressor"
+    ].iloc[0]
+    print(
+        f"튜닝 전 HistGradientBoostingRegressor: "
+        f"R²={before_tuning['R²']:.4f}, MAE={before_tuning['MAE']:.2f}, "
+        f"MSE={before_tuning['MSE']:.2f}, RMSE={before_tuning['RMSE']:.2f}"
+    )
+    print(
+        f"튜닝 후 HistGradientBoostingRegressor: "
+        f"R²={tuned_metrics['R²']:.4f}, MAE={tuned_metrics['MAE']:.2f}, "
+        f"MSE={tuned_metrics['MSE']:.2f}, RMSE={tuned_metrics['RMSE']:.2f}"
+    )
+    print(f"최적 하이퍼파라미터: {grid_search.best_params_}")
+
+    print("\n===== 기존 네 모델과 튜닝 모델 비교 (3겹 교차검증 평균) =====")
+    print(result_table.round(4).to_string(index=False))
+
+    # R²를 먼저 고려하고, 최고 R²와 차이가 0.005 이내인 모델 중 MAE가 낮은 것을 택합니다.
+    best_r2 = result_table["R²"].max()
+    eligible_models = result_table.loc[result_table["R²"] >= best_r2 - 0.005]
+    selected_row = eligible_models.loc[eligible_models["MAE"].idxmin()]
+    selected_name = selected_row["모델"]
+    selected_model, scale_numeric = model_specs[selected_name]
+    print(
+        f"\n최종 모델 선택: {selected_name} "
+        f"(R²={selected_row['R²']:.4f}, MAE={selected_row['MAE']:.2f})"
+    )
+    print(
+        "선정 기준: R² 최고점에서 0.005 이내인 모델 중 MAE가 가장 낮은 모델을 선택했습니다."
+    )
+
+    # 튜닝 표본이 아닌 전체 학습 분할로 선택된 파이프라인을 다시 학습합니다.
+    print(f"\n전체 학습 데이터 {len(train_data):,}행으로 최종 모델 학습 중...", flush=True)
+    final_model = make_model_pipeline(
+        selected_model,
+        scale_numeric=scale_numeric,
+    )
+    final_model.fit(train_data[FEATURE_COLUMNS], train_data["Price"])
+
+    # 모델 선택과 튜닝이 끝난 뒤에만 최종 평가 데이터를 사용합니다.
+    print(f"최종 평가 데이터 {len(test_data):,}행으로 평가 중...", flush=True)
+    test_predictions = final_model.predict(test_data[FEATURE_COLUMNS])
+    final_metrics = calculate_metrics(test_data["Price"], test_predictions)
+    print("\n===== 최종 평가 데이터 성능 =====")
+    for metric, score in final_metrics.items():
+        print(f"{metric}: {score:.4f}")
+    print(f"목표 R² 0.8 달성 여부: {'달성' if final_metrics['R²'] >= 0.8 else '미달'}")
+
+    # 전처리와 모델이 포함된 파이프라인을 저장하고 다시 불러와 예측을 확인합니다.
+    joblib.dump(final_model, MODEL_PATH, compress=3)
+    loaded_model = joblib.load(MODEL_PATH)
+    example_book = train_data[FEATURE_COLUMNS].iloc[[0]]
+    example_prediction = loaded_model.predict(example_book)[0]
+    print(f"\n모델 저장 및 불러오기 성공: {MODEL_PATH}")
+    print(f"모델 파일 크기: {MODEL_PATH.stat().st_size:,} bytes")
+    print(f"예측 입력 변수: {FEATURE_COLUMNS}")
+    print(f"사용 가능한 도서 분야: {sorted(train_data['Category'].dropna().unique())}")
+    print(f"사용 가능한 도서 상태: {sorted(train_data['Quality'].dropna().unique())}")
+    print(f"예시 도서 예측 중고 가격: {example_prediction:,.0f}원")
 
 
 if __name__ == "__main__":
