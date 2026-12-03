@@ -109,8 +109,8 @@ def ask_quality(qualities):
         print(f"오류: 1부터 {len(qualities)} 사이의 번호를 입력해 주세요.")
 
 
-def predict_price(model, categories, qualities):
-    """사용자 입력을 DataFrame으로 만들고 가격을 예측합니다."""
+def collect_book_information(categories, qualities):
+    """예측에 필요한 도서 정보를 입력받아 DataFrame으로 만듭니다."""
     regular_price = ask_positive_number("도서 정가(원, 0보다 큰 값): ")
     years = ask_nonnegative_number("출판 후 경과 기간(년, 0 이상): ")
     sales_point = ask_nonnegative_number("판매지수(0 이상): ")
@@ -130,9 +130,50 @@ def predict_price(model, categories, qualities):
         ],
         columns=FEATURE_COLUMNS,
     )
+    return book
+
+
+def predict_price(model, categories, qualities):
+    """도서 정보를 입력받아 예상 중고 가격을 출력합니다."""
+    book = collect_book_information(categories, qualities)
     predicted_price = round(float(model.predict(book)[0]))
     print(f"\n예측 중고 가격: {predicted_price:,}원")
     print("안내: 2024년 7월 수집 데이터를 기반으로 한 추정값이며 실제 거래 가격을 보장하지 않습니다.")
+
+
+def evaluate_price(model, categories, qualities):
+    """AI 예상가와 실제 매물 가격을 비교해 참고용 평가를 출력합니다."""
+    book = collect_book_information(categories, qualities)
+    predicted_price = round(float(model.predict(book)[0]))
+    actual_price = ask_positive_number("실제 중고 매물 가격(원, 0보다 큰 값): ")
+    difference = actual_price - predicted_price
+
+    print("\n===== 구매 가격 적정성 평가 =====")
+    print(f"AI 예측 중고 가격: {predicted_price:,}원")
+    print(f"실제 중고 매물 가격: {actual_price:,.0f}원")
+    print(f"가격 차이(실제 매물가 - AI 예측가): {difference:+,.0f}원")
+
+    if predicted_price <= 0:
+        print("차이 비율: 계산할 수 없음 (AI 예측 가격이 0원 이하입니다.)")
+        print("가격 비교: 예측 가격이 0원 이하이므로 평가할 수 없습니다.")
+    else:
+        difference_rate = difference / predicted_price * 100
+        print(f"AI 예측 가격 대비 차이 비율: {difference_rate:+.2f}%")
+
+        if difference_rate < -10 and not math.isclose(
+            difference_rate, -10, rel_tol=0, abs_tol=1e-9
+        ):
+            assessment = "예측 가격보다 저렴한 매물"
+        elif difference_rate > 10 and not math.isclose(
+            difference_rate, 10, rel_tol=0, abs_tol=1e-9
+        ):
+            assessment = "예측 가격보다 비싼 매물"
+        else:
+            assessment = "예측 가격과 유사한 매물"
+        print(f"평가: {assessment}")
+
+    print("안내: ±10%는 프로그램의 참고용 비교 기준이며, 실제 시장에서 검증된 적정 가격 기준은 아닙니다.")
+    print("안내: AI 예측 가격은 2024년 7월 수집 데이터를 기반으로 한 추정값입니다.")
 
 
 def main():
@@ -149,16 +190,19 @@ def main():
     while True:
         print("\n메뉴")
         print("1. 중고 도서 가격 예측")
+        print("2. 구매 가격 적정성 평가")
         print("0. 프로그램 종료")
         choice = input("메뉴 번호를 입력하세요: ").strip()
 
         if choice == "1":
             predict_price(model, categories, qualities)
+        elif choice == "2":
+            evaluate_price(model, categories, qualities)
         elif choice == "0":
             print("프로그램을 종료합니다.")
             break
         else:
-            print("오류: 1 또는 0을 입력해 주세요.")
+            print("오류: 1, 2 또는 0을 입력해 주세요.")
 
 
 if __name__ == "__main__":
