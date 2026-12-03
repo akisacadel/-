@@ -1,0 +1,20 @@
+# 대용량 원본 및 전처리 데이터 파일
+*.csv
+
+# Python 캐시와 컴파일 파일
+__pycache__/
+*.py[cod]
+
+# 가상 환경
+.venv/
+venv/
+env/
+
+# 테스트 및 도구 캐시
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 운영체제에서 생성하는 파일
+.DS_Store
+Thumbs.db
