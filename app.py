@@ -109,28 +109,31 @@ def ask_quality(qualities):
         print(f"오류: 1부터 {len(qualities)} 사이의 번호를 입력해 주세요.")
 
 
-def collect_book_information(categories, qualities):
-    """예측에 필요한 도서 정보를 입력받아 DataFrame으로 만듭니다."""
+def collect_book_details(categories):
+    """도서 정가, 출판 기간, 판매지수와 분야를 입력받습니다."""
     regular_price = ask_positive_number("도서 정가(원, 0보다 큰 값): ")
     years = ask_nonnegative_number("출판 후 경과 기간(년, 0 이상): ")
     sales_point = ask_nonnegative_number("판매지수(0 이상): ")
     category = ask_category(categories)
-    quality = ask_quality(qualities)
 
-    # 저장된 파이프라인이 요구하는 열 이름과 순서로 입력을 구성합니다.
-    book = pd.DataFrame(
+    return pd.DataFrame(
         [
             {
                 "RegularPrice": regular_price,
                 "YearsSincePublication": years,
                 "SalesPoint": sales_point,
                 "Category": category,
-                "Quality": quality,
             }
-        ],
-        columns=FEATURE_COLUMNS,
+        ]
     )
-    return book
+
+
+def collect_book_information(categories, qualities):
+    """예측에 필요한 도서 정보에 상태를 추가해 DataFrame으로 만듭니다."""
+    book = collect_book_details(categories)
+    book["Quality"] = ask_quality(qualities)
+    # 저장된 파이프라인이 요구하는 열 이름과 순서로 맞춥니다.
+    return book[FEATURE_COLUMNS]
 
 
 def predict_price(model, categories, qualities):
@@ -176,6 +179,38 @@ def evaluate_price(model, categories, qualities):
     print("안내: AI 예측 가격은 2024년 7월 수집 데이터를 기반으로 한 추정값입니다.")
 
 
+def compare_quality_prices(model, categories, qualities):
+    """같은 도서 정보에서 최상·상·중 상태별 예상 가격을 비교합니다."""
+    book_details = collect_book_details(categories)
+    comparison_qualities = ["최상", "상", "중"]
+    if any(quality not in qualities for quality in comparison_qualities):
+        print("모델에서 최상, 상, 중 상태를 모두 찾지 못해 비교할 수 없습니다.")
+        return
+
+    # 같은 입력 정보에 상태만 바꿔 세 행을 만든 뒤 한 번에 예측합니다.
+    books = pd.concat(
+        [
+            book_details.assign(Quality=quality)
+            for quality in comparison_qualities
+        ],
+        ignore_index=True,
+    )[FEATURE_COLUMNS]
+    predicted_prices = [
+        round(float(price)) for price in model.predict(books)
+    ]
+    prices = dict(zip(comparison_qualities, predicted_prices))
+
+    print("\n===== 도서 상태별 예상 중고 가격 =====")
+    for quality in comparison_qualities:
+        print(f"  {quality}: {prices[quality]:,}원")
+
+    print("\n상태별 예상 가격 차이:")
+    print(f"  최상 - 상: {prices['최상'] - prices['상']:+,}원")
+    print(f"  상 - 중: {prices['상'] - prices['중']:+,}원")
+    print(f"  최상 - 중: {prices['최상'] - prices['중']:+,}원")
+    print("안내: 예측 가격은 2024년 7월 수집 데이터를 기반으로 한 추정값이며 실제 거래 가격을 보장하지 않습니다.")
+
+
 def main():
     """모델을 한 번 불러오고 사용자가 종료할 때까지 메뉴를 제공합니다."""
     try:
@@ -191,6 +226,7 @@ def main():
         print("\n메뉴")
         print("1. 중고 도서 가격 예측")
         print("2. 구매 가격 적정성 평가")
+        print("3. 도서 상태별 예상 가격 비교")
         print("0. 프로그램 종료")
         choice = input("메뉴 번호를 입력하세요: ").strip()
 
@@ -198,11 +234,13 @@ def main():
             predict_price(model, categories, qualities)
         elif choice == "2":
             evaluate_price(model, categories, qualities)
+        elif choice == "3":
+            compare_quality_prices(model, categories, qualities)
         elif choice == "0":
             print("프로그램을 종료합니다.")
             break
         else:
-            print("오류: 1, 2 또는 0을 입력해 주세요.")
+            print("오류: 1, 2, 3 또는 0을 입력해 주세요.")
 
 
 if __name__ == "__main__":
